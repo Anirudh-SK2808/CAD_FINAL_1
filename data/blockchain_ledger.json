@@ -1,0 +1,69 @@
+{
+  "chain": [
+    {
+      "index": 0,
+      "timestamp": "2025-10-24T15:31:44.841428",
+      "data": {
+        "event_type": "genesis",
+        "description": "CloudPulse Blockchain Initialized",
+        "system_info": {
+          "version": "1.0.0",
+          "initialization_time": "2025-10-24T15:31:44.840260"
+        }
+      },
+      "previous_hash": "0",
+      "hash": "0000f05c9195a95013934fa21e0db3c12511d625a03e37ba482450677c290251",
+      "nonce": 25806
+    },
+    {
+      "index": 1,
+      "timestamp": "2025-10-24T15:31:45.181899",
+      "data": {
+        "event_type": "system_initialized",
+        "vm_id": null,
+        "description": "CloudPulse system initialized",
+        "metadata": {
+          "components": [
+            "vm_pool",
+            "ai_optimizer",
+            "blockchain",
+            "cache_manager",
+            "load_balancer",
+            "alert_system"
+          ]
+        },
+        "severity": "info",
+        "timestamp": "2025-10-24T15:31:45.181899"
+      },
+      "previous_hash": "0000f05c9195a95013934fa21e0db3c12511d625a03e37ba482450677c290251",
+      "hash": "00004ab0f69d3ae47e3d2eb972c1adb44ba7342cb739ca48de8d17cb8c946470",
+      "nonce": 75372
+    },
+    {
+      "index": 2,
+      "timestamp": "2025-10-24T15:31:46.817600",
+      "data": {
+        "event_type": "optimization_performed",
+        "vm_id": null,
+        "description": "AI optimization performed: clustering",
+        "metadata": {
+          "optimization_type": "clustering",
+          "suggestions_count": 0,
+          "suggestions": [],
+          "performance_metrics": {
+            "silhouette_score": 0.2920815712155616
+          },
+          "event_category": "ai_optimization"
+        },
+        "severity": "info",
+        "timestamp": "2025-10-24T15:31:46.817600"
+      },
+      "previous_hash": "00004ab0f69d3ae47e3d2eb972c1adb44ba7342cb739ca48de8d17cb8c946470",
+      "hash": "000060bb0b21262d753d0fb1f4e9df78b1813a18d745be846b175243fc090ef8",
+      "nonce": 26365
+    }
+  ],
+  "difficulty": 4,
+  "total_blocks": 3,
+  "last_updated": "2025-10-24T15:31:47.370816"
+}

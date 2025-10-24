@@ -1,0 +1,110 @@
+{
+  "alerts": [
+    {
+      "alert_id": "alert-000001",
+      "alert_type": "high_memory",
+      "vm_id": "vm-005",
+      "severity": "critical",
+      "message": "High Memory Usage: vm-005",
+      "metadata": {
+        "cpu_usage": 53.53,
+        "memory_usage": 91.04,
+        "region": "us-east-1",
+        "rule_name": "High Memory Usage"
+      },
+      "created_at": "2025-10-24T15:31:46.340165",
+      "acknowledged": false,
+      "resolved": false,
+      "acknowledged_at": null,
+      "resolved_at": null,
+      "escalation_level": 0,
+      "notification_count": 2
+    },
+    {
+      "alert_id": "alert-000002",
+      "alert_type": "high_cpu",
+      "vm_id": "vm-015",
+      "severity": "critical",
+      "message": "High CPU Usage: vm-015",
+      "metadata": {
+        "cpu_usage": 87.33,
+        "memory_usage": 44.99,
+        "region": "eu-west-1",
+        "rule_name": "High CPU Usage"
+      },
+      "created_at": "2025-10-24T15:31:46.356226",
+      "acknowledged": false,
+      "resolved": false,
+      "acknowledged_at": null,
+      "resolved_at": null,
+      "escalation_level": 0,
+      "notification_count": 2
+    }
+  ],
+  "stats": {
+    "total_alerts": 2,
+    "acknowledged_alerts": 0,
+    "resolved_alerts": 0,
+    "escalated_alerts": 0,
+    "alerts_by_severity": {
+      "critical": 2
+    },
+    "alerts_by_type": {
+      "high_memory": 1,
+      "high_cpu": 1
+    }
+  },
+  "rules": [
+    {
+      "rule_id": "high_cpu",
+      "name": "High CPU Usage",
+      "severity": "critical",
+      "channels": [
+        "console",
+        "email"
+      ],
+      "enabled": true
+    },
+    {
+      "rule_id": "high_memory",
+      "name": "High Memory Usage",
+      "severity": "critical",
+      "channels": [
+        "console",
+        "email"
+      ],
+      "enabled": true
+    },
+    {
+      "rule_id": "very_high_cpu",
+      "name": "Very High CPU Usage",
+      "severity": "emergency",
+      "channels": [
+        "console",
+        "email",
+        "webhook"
+      ],
+      "enabled": true
+    },
+    {
+      "rule_id": "low_utilization",
+      "name": "Low Resource Utilization",
+      "severity": "warning",
+      "channels": [
+        "console"
+      ],
+      "enabled": true
+    },
+    {
+      "rule_id": "vm_offline",
+      "name": "VM Offline",
+      "severity": "critical",
+      "channels": [
+        "console",
+        "email"
+      ],
+      "enabled": true
+    }
+  ],
+  "saved_at": "2025-10-24T15:32:06.387778"
+}

@@ -1,0 +1,53 @@
+{
+  "vm_count": 8,
+  "regions": ["us-east-1", "us-west-2", "eu-west-1"],
+  "scheduling": {
+    "algorithm": "round_robin",
+    "optimization_interval": 10,
+    "monitoring_interval": 5
+  },
+  "simulation": {
+    "duration": 120,
+    "speed": "1x",
+    "auto_refresh": true,
+    "refresh_interval": 3
+  },
+  "load_balancer": {
+    "algorithm": "least_connections"
+  },
+  "alert_thresholds": {
+    "cpu_critical": 85,
+    "memory_critical": 90,
+    "io_critical": 80,
+    "network_critical": 75,
+    "underutilization_cpu": 20,
+    "underutilization_memory": 25
+  },
+  "migration_settings": {
+    "max_concurrent_migrations": 2,
+    "migration_timeout": 30,
+    "enable_auto_migration": true
+  },
+  "ai_optimization": {
+    "n_clusters": 2,
+    "enable_clustering": true,
+    "migration_threshold_cpu": 75,
+    "migration_threshold_memory": 80
+  },
+  "vm_simulation": {
+    "initial_load_distribution": "imbalanced",
+    "load_growth_rate": "high",
+    "cpu_growth_per_cycle": 8,
+    "memory_growth_per_cycle": 7,
+    "io_growth_per_cycle": 5,
+    "network_growth_per_cycle": 4
+  },
+  "logging": {
+    "enable_blockchain": true,
+    "log_level": "INFO"
+  },
+  "performance": {
+    "enable_caching": false,
+    "cache_ttl": 300
+  }
+}
