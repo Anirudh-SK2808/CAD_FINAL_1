@@ -100,7 +100,7 @@ class NSGAIIOptimizer:
             self.population.append(solution)
     
     def _generate_random_solution(self) -> PlacementSolution:
-        """Generate a random VM placement solution"""
+        """Generate a VM placement solution using K-means constraints"""
         vm_assignments = {}
         host_utilization = {}
         
@@ -114,13 +114,13 @@ class NSGAIIOptimizer:
                 'vm_count': 0
             }
         
-        # Randomly assign VMs to hosts
-        for vm in self.vms:
-            available_hosts = [h for h in self.hosts if self._can_place_vm(vm, h, host_utilization)]
-            if available_hosts:
-                selected_host = random.choice(available_hosts)
-                vm_assignments[vm['vm_id']] = selected_host.host_id
-                self._update_host_utilization(vm, selected_host, host_utilization)
+        # Use K-means constraints if available
+        if self.kmeans_clusters and 'bridge_constraints' in self.kmeans_clusters:
+            # Generate solution guided by K-means cluster preferences
+            vm_assignments = self._generate_kmeans_guided_solution(host_utilization)
+        else:
+            # Fallback to random assignment
+            vm_assignments = self._generate_random_assignments(host_utilization)
         
         # Calculate objectives
         objectives = self._calculate_objectives(vm_assignments, host_utilization)
@@ -133,6 +133,181 @@ class NSGAIIOptimizer:
             sla_compliance=self._calculate_sla_compliance(vm_assignments),
             energy_consumption=self._calculate_energy_consumption(host_utilization)
         )
+    
+    def _generate_kmeans_guided_solution(self, host_utilization: Dict) -> Dict:
+        """Generate VM placement solution guided by K-means cluster constraints"""
+        print("      🧬 Generating K-means guided solution...")
+        vm_assignments = {}
+        bridge_constraints = self.kmeans_clusters.get('bridge_constraints', [])
+        cluster_labels = self.kmeans_clusters.get('cluster_labels', [])
+        
+        print(f"         📊 Using {len(bridge_constraints)} bridge constraints for {len(self.vms)} VMs")
+        
+        # Create VM to cluster mapping
+        vm_to_cluster = {}
+        for i, vm in enumerate(self.vms):
+            if i < len(cluster_labels):
+                vm_to_cluster[vm['vm_id']] = cluster_labels[i]
+        
+        # Sort VMs by constraint priority (HIGH priority first)
+        vms_by_priority = []
+        for vm in self.vms:
+            vm_id = vm['vm_id']
+            cluster_id = vm_to_cluster.get(vm_id, 0)
+            
+            # Find constraint for this cluster
+            cluster_constraint = None
+            for constraint in bridge_constraints:
+                if constraint['cluster_id'] == cluster_id:
+                    cluster_constraint = constraint
+                    break
+            
+            priority_score = 0
+            if cluster_constraint:
+                if cluster_constraint['priority'] == 'HIGH':
+                    priority_score = 3
+                elif cluster_constraint['priority'] == 'MEDIUM':
+                    priority_score = 2
+                else:
+                    priority_score = 1
+                priority_score *= cluster_constraint.get('constraint_weight', 1.0)
+            
+            vms_by_priority.append((vm, priority_score, cluster_constraint))
+        
+        # Sort by priority (highest first)
+        vms_by_priority.sort(key=lambda x: x[1], reverse=True)
+        print(f"         📋 Sorted {len(vms_by_priority)} VMs by priority")
+        
+        # Assign VMs based on priority and constraints
+        constraint_guided = 0
+        random_fallback = 0
+        for vm, priority_score, cluster_constraint in vms_by_priority:
+            vm_id = vm['vm_id']
+            
+            if cluster_constraint:
+                # Use constraint-guided placement
+                selected_host = self._select_host_with_constraints(vm, cluster_constraint, host_utilization)
+                if selected_host:
+                    constraint_guided += 1
+            else:
+                # Fallback to random assignment
+                available_hosts = [h for h in self.hosts if self._can_place_vm(vm, h, host_utilization)]
+                selected_host = random.choice(available_hosts) if available_hosts else None
+                if selected_host:
+                    random_fallback += 1
+            
+            if selected_host:
+                vm_assignments[vm_id] = selected_host.host_id
+                self._update_host_utilization(vm, selected_host, host_utilization)
+        
+        print(f"         ✅ Assigned {constraint_guided} VMs with constraints, {random_fallback} with random fallback")
+        
+        return vm_assignments
+    
+    def _select_host_with_constraints(self, vm: Dict, constraint: Dict, host_utilization: Dict):
+        """Select host for VM based on cluster constraints with ENHANCED fallback logic"""
+        preferred_region = constraint['preferred_region']
+        allowed_regions = constraint.get('allowed_regions', [])
+        forbidden_regions = constraint.get('forbidden_regions', [])
+        migration_strategy = constraint.get('migration_strategy', 'MAINTAIN')
+        
+        # Debug logging for constraint application
+        print(f"            🔍 VM {vm['vm_id']}: {constraint['cluster_name']} → {preferred_region} ({migration_strategy})")
+        print(f"            📊 Available regions: {[h.region for h in self.hosts]}")
+        print(f"            📊 Preferred: {preferred_region}, Allowed: {allowed_regions}, Forbidden: {forbidden_regions}")
+        
+        # ENHANCED: Multi-tier host selection with better fallbacks
+        candidate_hosts = []
+        
+        # Tier 1: Preferred region hosts
+        preferred_hosts = [h for h in self.hosts if h.region == preferred_region]
+        print(f"            🎯 Preferred region hosts: {len(preferred_hosts)}")
+        for host in preferred_hosts:
+            can_place = self._can_place_vm(vm, host, host_utilization)
+            print(f"            🔍 Host {host.host_id} ({host.region}): can_place={can_place}")
+            if can_place:
+                candidate_hosts.append((host, 3.0))  # High preference score
+        
+        # Tier 2: Allowed regions (if preferred didn't work)
+        if not candidate_hosts:
+            print(f"            🔄 No preferred hosts available, trying allowed regions...")
+            for region in allowed_regions:
+                if region != preferred_region:
+                    region_hosts = [h for h in self.hosts if h.region == region]
+                    print(f"            🎯 Allowed region {region} hosts: {len(region_hosts)}")
+                    for host in region_hosts:
+                        can_place = self._can_place_vm(vm, host, host_utilization)
+                        if can_place:
+                            candidate_hosts.append((host, 2.0))  # Medium preference score
+        
+        # Tier 3: Any available hosts (avoiding forbidden regions)
+        if not candidate_hosts:
+            print(f"            🔄 No allowed hosts available, trying any available hosts...")
+            for host in self.hosts:
+                if (host.region not in forbidden_regions and 
+                    self._can_place_vm(vm, host, host_utilization)):
+                    candidate_hosts.append((host, 1.0))  # Low preference score
+        
+        # Tier 4: EMERGENCY FALLBACK - any host with capacity (ignore constraints)
+        if not candidate_hosts:
+            print(f"            🚨 EMERGENCY FALLBACK: Ignoring all constraints, finding any available host...")
+            for host in self.hosts:
+                if self._can_place_vm(vm, host, host_utilization):
+                    candidate_hosts.append((host, 0.5))  # Emergency score
+        
+        print(f"            📊 Found {len(candidate_hosts)} candidate hosts")
+        if not candidate_hosts:
+            print(f"            ❌ CRITICAL: No suitable hosts found for VM {vm['vm_id']} - this should not happen!")
+            return None
+        
+        # ENHANCED: Select host based on migration strategy with better logic
+        if migration_strategy == 'DISTRIBUTE':
+            # For distribution, prefer hosts with lower utilization
+            candidate_hosts.sort(key=lambda x: self._get_host_utilization(x[0], host_utilization))
+        elif migration_strategy == 'CONSOLIDATE':
+            # For consolidation, prefer hosts with higher utilization (to fill them up)
+            candidate_hosts.sort(key=lambda x: -self._get_host_utilization(x[0], host_utilization))
+        else:  # MAINTAIN
+            # For maintenance, use preference scores
+            candidate_hosts.sort(key=lambda x: x[1], reverse=True)
+        
+        # ENHANCED: Weighted random selection with better distribution
+        total_weight = sum(score for _, score in candidate_hosts)
+        if total_weight > 0:
+            # Use weighted selection but with some randomness for exploration
+            rand_val = random.uniform(0, total_weight)
+            current_weight = 0
+            for host, score in candidate_hosts:
+                current_weight += score
+                if rand_val <= current_weight:
+                    print(f"            ✅ Selected host {host.host_id} ({host.region}) with score {score:.1f}")
+                    return host
+        
+        # Final fallback to first candidate
+        selected_host = candidate_hosts[0][0] if candidate_hosts else None
+        if selected_host:
+            print(f"            ✅ Fallback selected host {selected_host.host_id} ({selected_host.region})")
+        return selected_host
+    
+    def _get_host_utilization(self, host: HostSpecs, host_utilization: Dict) -> float:
+        """Get current utilization of a host"""
+        util = host_utilization.get(host.host_id, {})
+        cpu_util = util.get('cpu', 0) / host.max_cpu if host.max_cpu > 0 else 0
+        mem_util = util.get('memory', 0) / host.max_memory if host.max_memory > 0 else 0
+        return (cpu_util + mem_util) / 2
+    
+    def _generate_random_assignments(self, host_utilization: Dict) -> Dict:
+        """Generate random VM assignments (fallback method)"""
+        vm_assignments = {}
+        
+        for vm in self.vms:
+            available_hosts = [h for h in self.hosts if self._can_place_vm(vm, h, host_utilization)]
+            if available_hosts:
+                selected_host = random.choice(available_hosts)
+                vm_assignments[vm['vm_id']] = selected_host.host_id
+                self._update_host_utilization(vm, selected_host, host_utilization)
+        
+        return vm_assignments
     
     def _can_place_vm(self, vm: Dict, host: HostSpecs, host_utilization: Dict) -> bool:
         """Check if VM can be placed on host"""
@@ -161,17 +336,17 @@ class NSGAIIOptimizer:
         """Calculate multi-objective values for a solution with BALANCED WEIGHTS"""
         objectives = {}
         
-        # 1. CPU Balance (minimize variance) - REDUCED WEIGHT
+        # 1. CPU Balance (minimize variance) - INCREASED WEIGHT for better CPU balance
         cpu_utilizations = [util['cpu'] for util in host_utilization.values()]
-        objectives['cpu_balance'] = -np.var(cpu_utilizations) * 0.3 if cpu_utilizations else 0
+        objectives['cpu_balance'] = -np.var(cpu_utilizations) * 0.5 if cpu_utilizations else 0
         
-        # 2. Memory Balance (minimize variance) - INCREASED WEIGHT
+        # 2. Memory Balance (minimize variance) - BALANCED WEIGHT
         memory_utilizations = [util['memory'] for util in host_utilization.values()]
         objectives['memory_balance'] = -np.var(memory_utilizations) * 0.4 if memory_utilizations else 0
         
-        # 3. Network Distribution (minimize variance) - INCREASED WEIGHT
+        # 3. Network Distribution (minimize variance) - REDUCED WEIGHT
         network_utilizations = [util['network'] for util in host_utilization.values()]
-        objectives['network_distribution'] = -np.var(network_utilizations) * 0.3 if network_utilizations else 0
+        objectives['network_distribution'] = -np.var(network_utilizations) * 0.2 if network_utilizations else 0
         
         # 4. SLA Compliance (maximize) - MAINTAINED WEIGHT
         objectives['sla_compliance'] = self._calculate_sla_compliance(vm_assignments) * 0.2
@@ -308,6 +483,21 @@ class NSGAIIOptimizer:
     
     def _tournament_selection(self) -> PlacementSolution:
         """Tournament selection for parent selection"""
+        if not self.population:
+            # If population is empty, generate a random solution
+            print("         ⚠️ Empty population detected, generating random solution")
+            host_utilization = self._get_host_utilization()
+            vm_assignments = self._generate_kmeans_guided_solution(host_utilization)
+            return PlacementSolution(
+                vm_assignments=vm_assignments,
+                cpu_balance=self._calculate_cpu_balance(vm_assignments),
+                memory_balance=self._calculate_memory_balance(vm_assignments),
+                network_distribution=self._calculate_network_distribution(vm_assignments),
+                migration_cost=self._calculate_migration_cost(vm_assignments),
+                sla_compliance=self._calculate_sla_compliance(vm_assignments),
+                energy_consumption=self._calculate_energy_consumption(host_utilization)
+            )
+        
         tournament_size = 3
         tournament = random.sample(self.population, min(tournament_size, len(self.population)))
         
@@ -336,8 +526,13 @@ class NSGAIIOptimizer:
         return child1, child2
     
     def _mutate(self, solution: PlacementSolution):
-        """Mutate a solution by randomly reassigning some VMs"""
+        """ENHANCED: Mutate a solution by reassigning VMs while respecting K-means constraints"""
         mutation_count = max(1, len(self.vms) // 10)  # Mutate 10% of VMs
+        
+        # ENHANCED: Track mutation success for debugging
+        constraint_mutations = 0
+        random_mutations = 0
+        failed_mutations = 0
         
         for _ in range(mutation_count):
             if solution.vm_assignments:
@@ -345,13 +540,78 @@ class NSGAIIOptimizer:
                 vm = next((v for v in self.vms if v['vm_id'] == vm_id), None)
                 
                 if vm:
-                    # Find new host
-                    available_hosts = [h for h in self.hosts if self._can_place_vm(vm, h, solution.host_utilization)]
-                    if available_hosts:
-                        new_host = random.choice(available_hosts)
+                    # ENHANCED: Try K-means constraints first with better logic
+                    new_host = None
+                    if self.kmeans_clusters and 'bridge_constraints' in self.kmeans_clusters:
+                        new_host = self._find_constrained_host(vm, solution.host_utilization)
+                        if new_host:
+                            constraint_mutations += 1
+                            print(f"         🧬 Constraint-guided mutation: {vm_id} → {new_host.host_id}")
+                    
+                    # ENHANCED: If constraint-guided mutation failed, try smart random
+                    if not new_host:
+                        # Smart random: prefer hosts that improve balance
+                        available_hosts = [h for h in self.hosts if self._can_place_vm(vm, h, solution.host_utilization)]
+                        if available_hosts:
+                            # Score hosts by how much they improve balance
+                            scored_hosts = []
+                            for host in available_hosts:
+                                score = self._calculate_host_balance_score(vm, host, solution)
+                                scored_hosts.append((host, score))
+                            
+                            # Sort by balance improvement score
+                            scored_hosts.sort(key=lambda x: x[1], reverse=True)
+                            
+                            # Select from top 50% of hosts (weighted random)
+                            top_hosts = scored_hosts[:max(1, len(scored_hosts)//2)]
+                            if top_hosts:
+                                new_host = random.choice([h for h, _ in top_hosts])
+                                random_mutations += 1
+                                print(f"         🎲 Smart random mutation: {vm_id} → {new_host.host_id}")
+                    
+                    # ENHANCED: Final fallback to any available host
+                    if not new_host:
+                        available_hosts = [h for h in self.hosts if self._can_place_vm(vm, h, solution.host_utilization)]
+                        if available_hosts:
+                            new_host = random.choice(available_hosts)
+                            random_mutations += 1
+                            print(f"         🎲 Fallback random mutation: {vm_id} → {new_host.host_id}")
+                        else:
+                            failed_mutations += 1
+                            print(f"         ❌ Failed mutation: {vm_id} - no available hosts")
+                    
+                    if new_host:
                         solution.vm_assignments[vm_id] = new_host.host_id
                         # Update host utilization (simplified)
                         self._recalculate_host_utilization(solution)
+        
+        # ENHANCED: Log mutation statistics
+        if mutation_count > 0:
+            print(f"         📊 Mutation stats: {constraint_mutations} constraint-guided, {random_mutations} random, {failed_mutations} failed")
+    
+    def _find_constrained_host(self, vm: Dict, host_utilization: Dict):
+        """Find a host for VM based on K-means cluster constraints"""
+        bridge_constraints = self.kmeans_clusters.get('bridge_constraints', [])
+        cluster_labels = self.kmeans_clusters.get('cluster_labels', [])
+        
+        # Find VM's cluster
+        vm_index = next((i for i, v in enumerate(self.vms) if v['vm_id'] == vm['vm_id']), 0)
+        cluster_id = cluster_labels[vm_index] if vm_index < len(cluster_labels) else 0
+        
+        # Find constraint for this cluster
+        cluster_constraint = None
+        for constraint in bridge_constraints:
+            if constraint['cluster_id'] == cluster_id:
+                cluster_constraint = constraint
+                break
+        
+        if cluster_constraint:
+            # Use the enhanced constraint selection
+            return self._select_host_with_constraints(vm, cluster_constraint, host_utilization)
+        
+        # Fallback to any available host
+        all_available = [h for h in self.hosts if self._can_place_vm(vm, h, host_utilization)]
+        return random.choice(all_available) if all_available else None
     
     def _create_solution_from_assignments(self, vm_assignments: Dict) -> PlacementSolution:
         """Create a solution from VM assignments"""
@@ -563,101 +823,334 @@ class EnhancedVMOptimizer:
         """
         print("🚀 Starting Enhanced VM Placement Optimization")
         print("="*60)
+        print(f"📊 Input: {len(vm_metrics)} VMs, {len(hosts)} hosts")
         
         # Step 1: K-Means clustering for pre-processing
         print("📊 Step 1: K-Means clustering for VM pre-grouping...")
+        print(f"   🔍 Analyzing {len(vm_metrics)} VMs for clustering...")
         kmeans_results = self.kmeans_optimizer.perform_clustering(vm_metrics)
         
         print(f"   ✅ Clustering completed: {len(kmeans_results['cluster_analysis'])} clusters")
         print(f"   📈 Silhouette Score: {kmeans_results['silhouette_score']:.3f}")
         
+        # Log cluster details
+        for cluster_id, analysis in kmeans_results['cluster_analysis'].items():
+            print(f"   📊 {analysis['name']}: {analysis['vm_count']} VMs, CPU: {analysis['avg_cpu']:.1f}%, Memory: {analysis['avg_memory']:.1f}%")
+        
         # Step 2: Bridge K-Means results to NSGA-II constraints
         print("🌉 Step 2: Bridging K-Means results to NSGA-II constraints...")
-        self._bridge_kmeans_to_nsga(kmeans_results, vm_metrics, hosts)
+        print(f"   🔗 Creating bridge constraints for {len(kmeans_results['cluster_analysis'])} clusters...")
+        bridge_constraints = self.kmeans_to_nsga_bridge(kmeans_results, hosts, vm_metrics)
+        
+        print(f"   ✅ Bridge created: {len(bridge_constraints)} logical constraints")
+        for constraint in bridge_constraints:
+            print(f"   📋 {constraint['cluster_name']}: {constraint['cluster_type']} → {constraint['preferred_region']} ({constraint['migration_strategy']}) [Weight: {constraint['constraint_weight']:.2f}]")
         
         # Step 3: NSGA-II multi-objective optimization with cluster constraints
         print("\n🧬 Step 3: NSGA-II multi-objective optimization with cluster constraints...")
+        print(f"   🧬 Initializing NSGA-II with {self.nsga_optimizer.population_size} population, {self.nsga_optimizer.generations} generations...")
         self.nsga_optimizer.initialize_population(vm_metrics, hosts)
+        print(f"   🔄 Running NSGA-II optimization...")
         pareto_solutions = self.nsga_optimizer.optimize()
         
         print(f"   ✅ Optimization completed: {len(pareto_solutions)} Pareto-optimal solutions")
+        if pareto_solutions:
+            best_solution = self._select_best_solution(pareto_solutions)
+            print(f"   🏆 Best solution: SLA: {best_solution.sla_compliance:.2f}, Migration Cost: {best_solution.migration_cost:.2f}")
         
         # Step 4: Analyze results and generate migration suggestions
         print("\n📋 Step 4: Generating migration suggestions...")
+        print(f"   🔍 Analyzing {len(vm_metrics)} VMs for migration opportunities...")
         self.migration_suggestions = self._generate_migration_suggestions(
             vm_metrics, pareto_solutions, kmeans_results
         )
         
         print(f"   ✅ Generated {len(self.migration_suggestions)} migration suggestions")
+        for i, suggestion in enumerate(self.migration_suggestions[:3]):  # Show first 3
+            print(f"   📋 Suggestion {i+1}: {suggestion['vm_id']} {suggestion['from_region']} → {suggestion['to_region']} ({suggestion['priority']})")
         
         # Step 5: Update VM migration flags
+        print("🏷️ Step 5: Updating VM migration flags...")
         self._update_vm_migration_flags(vm_metrics)
         
         # Store optimization results
+        print("💾 Step 6: Storing optimization results...")
         self._store_optimization_results(kmeans_results, pareto_solutions)
         
+        print("🎉 Enhanced VM Placement Optimization completed successfully!")
         return pareto_solutions
     
-    def _bridge_kmeans_to_nsga(self, kmeans_results: Dict, vm_metrics: List[Dict], hosts: List[HostSpecs]):
+    def kmeans_to_nsga_bridge(self, kmeans_results: Dict, hosts: List[HostSpecs], vm_metrics: List[Dict] = None):
         """
-        Bridge K-Means clustering results to NSGA-II constraints and preferences
+        Bridge K-Means clustering results to NSGA-II constraints with FLEXIBLE and REALISTIC constraints
         """
-        print("   🔗 Creating cluster-based placement constraints...")
+        print("   🔗 Creating K-Means to NSGA-II bridge with FLEXIBLE constraints...")
+        
+        bridge_constraints = []
+
+        # Calculate ACTUAL region loads from current VM metrics
+        region_loads = self._calculate_actual_region_loads(vm_metrics, hosts)
         
         # Extract cluster information
         cluster_analysis = kmeans_results.get('cluster_analysis', {})
         cluster_labels = kmeans_results.get('cluster_labels', [])
         
-        # Create cluster-to-host mapping preferences
-        self.cluster_placement_preferences = {}
+        # Get available regions from hosts
+        available_regions = list(set(h.region for h in hosts))
+        print(f"   📍 Available regions: {available_regions}")
         
-        for cluster_id, analysis in cluster_analysis.items():
-            cluster_name = analysis.get('name', f'Cluster {cluster_id}')
-            vm_count = analysis.get('vm_count', 0)
-            avg_cpu = analysis.get('avg_cpu', 0)
-            avg_memory = analysis.get('avg_memory', 0)
+        # Create FLEXIBLE constraints based on cluster characteristics
+        for cluster_id, cluster_info in cluster_analysis.items():
+            cluster_name = cluster_info.get('name', f'Cluster {cluster_id}')
+            avg_cpu = cluster_info.get('avg_cpu', 0)
+            avg_memory = cluster_info.get('avg_memory', 0)
+            vm_count = cluster_info.get('vm_count', 0)
             
-            # Determine cluster characteristics (LESS RESTRICTIVE)
+            # FIXED: More flexible constraint generation
             if 'Overloaded' in cluster_name or avg_cpu > 80:
-                cluster_type = 'overloaded'
-                # Allow all regions but prefer underloaded ones
-                preferred_regions = self._find_underloaded_regions(vm_metrics, hosts)
-                if not preferred_regions:  # If no underloaded regions, allow all
-                    preferred_regions = [host.region for host in hosts]
+                cluster_type = "Overloaded"
+                # Overloaded clusters prefer UNDERLOADED regions but allow others
+                preferred_region = self._find_underloaded_region(region_loads)
+                migration_strategy = "DISTRIBUTE"
+                priority = "HIGH"
+                
             elif 'Low Load' in cluster_name or avg_cpu < 30:
-                cluster_type = 'underutilized'
-                # Allow all regions but prefer overloaded ones
-                preferred_regions = self._find_overloaded_regions(vm_metrics, hosts)
-                if not preferred_regions:  # If no overloaded regions, allow all
-                    preferred_regions = [host.region for host in hosts]
+                cluster_type = "Underloaded" 
+                # Underloaded clusters prefer COST-EFFICIENT regions but allow others
+                preferred_region = self._find_cost_efficient_region(region_loads)
+                migration_strategy = "CONSOLIDATE"
+                priority = "MEDIUM"
+                
             else:
-                cluster_type = 'balanced'
-                preferred_regions = [host.region for host in hosts]
-            
-            # Store cluster preferences
-            self.cluster_placement_preferences[cluster_id] = {
-                'cluster_type': cluster_type,
-                'preferred_regions': preferred_regions,
-                'vm_count': vm_count,
-                'avg_cpu': avg_cpu,
-                'avg_memory': avg_memory,
-                'priority': 'high' if cluster_type == 'overloaded' else 'medium'
+                cluster_type = "Balanced"
+                # Balanced clusters prefer BALANCED regions but allow others
+                preferred_region = self._find_balanced_region(region_loads)
+                migration_strategy = "MAINTAIN"
+                priority = "LOW"
+
+            # FIXED: Ensure preferred region exists in available hosts
+            if preferred_region not in available_regions:
+                preferred_region = available_regions[0]  # Fallback to first available
+                print(f"      ⚠️ Preferred region {preferred_region} not available, using {available_regions[0]}")
+
+            # Create FLEXIBLE constraint with realistic constraints
+            constraint = {
+                "cluster_id": cluster_id,
+                "cluster_name": cluster_name,
+                "cluster_type": cluster_type,
+                "preferred_region": preferred_region,
+                "migration_strategy": migration_strategy,
+                "priority": priority,
+                "cpu_target": avg_cpu,
+                "memory_target": avg_memory,
+                "vm_count": vm_count,
+                "constraint_weight": self._calculate_constraint_weight(cluster_type, avg_cpu, vm_count),
+                # FIXED: More permissive region constraints
+                "allowed_regions": self._get_flexible_allowed_regions(cluster_type, region_loads, available_regions),
+                "forbidden_regions": self._get_minimal_forbidden_regions(cluster_type, region_loads)
             }
             
-            print(f"      📊 {cluster_name}: {vm_count} VMs, {cluster_type}, preferred regions: {preferred_regions}")
-        
-        # Create cluster constraints for NSGA-II
+            bridge_constraints.append(constraint)
+            
+            print(f"      📊 {cluster_name}: {cluster_type} → {preferred_region} ({migration_strategy}) [Weight: {constraint['constraint_weight']:.2f}]")
+            print(f"         ✅ Allowed regions: {constraint['allowed_regions']}")
+            print(f"         ❌ Forbidden regions: {constraint['forbidden_regions']}")
+
+        # Store enhanced bridge constraints
         self.kmeans_cluster_constraints = {
-            'cluster_preferences': self.cluster_placement_preferences,
+            'bridge_constraints': bridge_constraints,
             'cluster_labels': cluster_labels,
+            'region_loads': region_loads,
+            'available_regions': available_regions,
             'total_clusters': len(cluster_analysis),
-            'silhouette_score': kmeans_results.get('silhouette_score', 0)
+            'silhouette_score': kmeans_results.get('silhouette_score', 0),
+            'constraint_summary': self._create_constraint_summary(bridge_constraints)
         }
+        
+        # ENHANCED: Validate constraints before passing to NSGA-II
+        self._validate_constraints(bridge_constraints, hosts, vm_metrics)
         
         # Pass constraints to NSGA-II optimizer
         self.nsga_optimizer.kmeans_clusters = self.kmeans_cluster_constraints
         
-        print(f"   ✅ Bridge created: {len(self.cluster_placement_preferences)} cluster constraints")
+        print(f"   ✅ Bridge created: {len(bridge_constraints)} FLEXIBLE cluster constraints")
+        
+        return bridge_constraints
+    
+    def _calculate_actual_region_loads(self, vm_metrics: List[Dict], hosts: List[HostSpecs]) -> Dict:
+        """Calculate actual region loads from current VM metrics"""
+        region_loads = {}
+        
+        # Initialize regions from hosts
+        for host in hosts:
+            if host.region not in region_loads:
+                region_loads[host.region] = {
+                    "cpu_total": 0,
+                    "mem_total": 0,
+                    "cpu_used": 0,
+                    "mem_used": 0,
+                    "vm_count": 0,
+                    "avg_cost": 0,
+                    "host_count": 0
+                }
+            region_loads[host.region]["cpu_total"] += host.max_cpu
+            region_loads[host.region]["mem_total"] += host.max_memory
+            region_loads[host.region]["avg_cost"] += host.cost_per_hour
+            region_loads[host.region]["host_count"] += 1
+
+        # Calculate actual usage from VM metrics
+        for vm in vm_metrics:
+            region = vm.get('region', 'us-east-1')
+            if region in region_loads:
+                region_loads[region]["cpu_used"] += vm.get('cpu_usage', 0)
+                region_loads[region]["mem_used"] += vm.get('memory_usage', 0)
+                region_loads[region]["vm_count"] += 1
+
+        # Compute utilization percentages
+        for region, data in region_loads.items():
+            data["avg_cost"] /= data["host_count"]
+            data["cpu_util"] = (data["cpu_used"] / data["cpu_total"]) * 100 if data["cpu_total"] > 0 else 0
+            data["mem_util"] = (data["mem_used"] / data["mem_total"]) * 100 if data["mem_total"] > 0 else 0
+            data["overall_util"] = (data["cpu_util"] + data["mem_util"]) / 2
+
+        return region_loads
+    
+    def _validate_constraints(self, bridge_constraints: List[Dict], hosts: List[HostSpecs], vm_metrics: List[Dict]):
+        """Validate constraints and provide debugging information"""
+        print("   🔍 Validating constraints...")
+        
+        available_regions = list(set(h.region for h in hosts))
+        total_hosts = len(hosts)
+        total_capacity = sum(h.max_cpu + h.max_memory for h in hosts)
+        total_vm_demand = sum(vm.get('cpu_usage', 0) + vm.get('memory_usage', 0) for vm in vm_metrics)
+        
+        print(f"   📊 System capacity: {total_capacity:.1f}, VM demand: {total_vm_demand:.1f}, Utilization: {(total_vm_demand/total_capacity)*100:.1f}%")
+        
+        for constraint in bridge_constraints:
+            cluster_name = constraint['cluster_name']
+            preferred_region = constraint['preferred_region']
+            allowed_regions = constraint['allowed_regions']
+            forbidden_regions = constraint['forbidden_regions']
+            
+            # Check if preferred region exists
+            if preferred_region not in available_regions:
+                print(f"   ⚠️ {cluster_name}: Preferred region {preferred_region} not available in hosts")
+            
+            # Check if allowed regions are realistic
+            invalid_allowed = [r for r in allowed_regions if r not in available_regions]
+            if invalid_allowed:
+                print(f"   ⚠️ {cluster_name}: Invalid allowed regions: {invalid_allowed}")
+            
+            # Check if forbidden regions make sense
+            invalid_forbidden = [r for r in forbidden_regions if r not in available_regions]
+            if invalid_forbidden:
+                print(f"   ⚠️ {cluster_name}: Invalid forbidden regions: {invalid_forbidden}")
+            
+            # Check if constraint is too restrictive
+            valid_allowed = [r for r in allowed_regions if r in available_regions]
+            if len(valid_allowed) < 2:
+                print(f"   ⚠️ {cluster_name}: Only {len(valid_allowed)} valid allowed regions - may be too restrictive")
+            
+            print(f"   ✅ {cluster_name}: {len(valid_allowed)} valid allowed regions, {len(forbidden_regions)} forbidden")
+        
+        print("   🔍 Constraint validation completed")
+    
+    def _find_underloaded_region(self, region_loads: Dict) -> str:
+        """Find region with lowest utilization for overloaded clusters with FALLBACK"""
+        if not region_loads:
+            return "us-east-1"  # Default fallback
+        
+        # Find region with lowest utilization
+        min_util_region = min(region_loads.keys(), key=lambda r: region_loads[r].get("overall_util", 0))
+        min_util = region_loads[min_util_region].get("overall_util", 0)
+        
+        # If all regions are highly utilized, pick the least bad one
+        if min_util > 80:
+            print(f"      ⚠️ All regions overloaded (min: {min_util:.1f}%), using least bad: {min_util_region}")
+        
+        return min_util_region
+    
+    def _find_cost_efficient_region(self, region_loads: Dict) -> str:
+        """Find region with lowest cost for underloaded clusters with FALLBACK"""
+        if not region_loads:
+            return "us-east-1"  # Default fallback
+        
+        # Find region with lowest cost
+        min_cost_region = min(region_loads.keys(), key=lambda r: region_loads[r].get("avg_cost", 0))
+        min_cost = region_loads[min_cost_region].get("avg_cost", 0)
+        
+        print(f"      💰 Most cost-efficient region: {min_cost_region} (${min_cost:.3f}/hour)")
+        return min_cost_region
+    
+    def _find_balanced_region(self, region_loads: Dict) -> str:
+        """Find region closest to average utilization for balanced clusters with FALLBACK"""
+        if not region_loads:
+            return "us-east-1"  # Default fallback
+        
+        # Calculate average utilization
+        avg_util = sum(r.get("overall_util", 0) for r in region_loads.values()) / max(len(region_loads), 1)
+        
+        # Find region closest to average
+        balanced_region = min(region_loads.keys(), key=lambda r: abs(region_loads[r].get("overall_util", 0) - avg_util))
+        
+        print(f"      ⚖️ Most balanced region: {balanced_region} (target: {avg_util:.1f}%)")
+        return balanced_region
+    
+    def _calculate_constraint_weight(self, cluster_type: str, avg_cpu: float, vm_count: int) -> float:
+        """Calculate constraint weight based on cluster importance"""
+        base_weight = 1.0
+        
+        # Higher weight for overloaded clusters
+        if cluster_type == "Overloaded":
+            base_weight = 2.0
+        elif cluster_type == "Underloaded":
+            base_weight = 1.5
+        else:
+            base_weight = 1.0
+            
+        # Scale by CPU usage and VM count
+        cpu_factor = avg_cpu / 100.0
+        vm_factor = min(vm_count / 10.0, 2.0)  # Cap at 2.0
+        
+        return base_weight * (1 + cpu_factor + vm_factor)
+    
+    def _get_flexible_allowed_regions(self, cluster_type: str, region_loads: Dict, available_regions: List[str]) -> List[str]:
+        """Get FLEXIBLE allowed regions - more permissive than before"""
+        if cluster_type == "Overloaded":
+            # Overloaded clusters prefer underloaded regions but allow most regions
+            underloaded = [r for r in available_regions if region_loads.get(r, {}).get("overall_util", 0) < 70]
+            if not underloaded:  # If no underloaded regions, allow all
+                return available_regions
+            return underloaded + [r for r in available_regions if r not in underloaded][:2]  # Add 2 more options
+        elif cluster_type == "Underloaded":
+            # Underloaded clusters prefer cost-efficient regions but allow most
+            cost_efficient = [r for r in available_regions if region_loads.get(r, {}).get("avg_cost", 0) < 
+                            sum(d.get("avg_cost", 0) for d in region_loads.values()) / max(len(region_loads), 1)]
+            if not cost_efficient:  # If no cost-efficient regions, allow all
+                return available_regions
+            return cost_efficient + [r for r in available_regions if r not in cost_efficient][:2]  # Add 2 more options
+        else:
+            # Balanced clusters can go anywhere
+            return available_regions
+    
+    def _get_minimal_forbidden_regions(self, cluster_type: str, region_loads: Dict) -> List[str]:
+        """Get MINIMAL forbidden regions - only truly problematic ones"""
+        if cluster_type == "Overloaded":
+            # Only forbid severely overloaded regions (>90%)
+            return [r for r, data in region_loads.items() if data.get("overall_util", 0) > 90]
+        else:
+            return []  # No forbidden regions for other types
+    
+    def _create_constraint_summary(self, bridge_constraints: List[Dict]) -> Dict:
+        """Create summary of all constraints"""
+        return {
+            "total_constraints": len(bridge_constraints),
+            "overloaded_clusters": len([c for c in bridge_constraints if c["cluster_type"] == "Overloaded"]),
+            "underloaded_clusters": len([c for c in bridge_constraints if c["cluster_type"] == "Underloaded"]),
+            "balanced_clusters": len([c for c in bridge_constraints if c["cluster_type"] == "Balanced"]),
+            "high_priority": len([c for c in bridge_constraints if c["priority"] == "HIGH"]),
+            "avg_constraint_weight": sum(c["constraint_weight"] for c in bridge_constraints) / len(bridge_constraints)
+        }
     
     def _find_underloaded_regions(self, vm_metrics: List[Dict], hosts: List[HostSpecs]) -> List[str]:
         """Find regions with low load"""
@@ -847,7 +1340,7 @@ class EnhancedVMOptimizer:
         return best_solution
     
     def _get_migration_reason(self, vm: Dict, solution: PlacementSolution) -> str:
-        """Get reason for VM migration"""
+        """Get reason for VM migration with CPU balance focus"""
         vm_id = vm['vm_id']
         assigned_host = solution.vm_assignments.get(vm_id)
         
@@ -858,11 +1351,20 @@ class EnhancedVMOptimizer:
         if vm['cpu_usage'] > 80 or vm['memory_usage'] > 85:
             return "High resource utilization - load balancing"
         
+        # Check CPU balance specifically
+        if vm['cpu_usage'] > 70:
+            return "CPU load balancing - reducing CPU hotspots"
+        
         # Check if current region is overloaded
         current_region = vm.get('region', 'us-east-1')
         region_load = self._calculate_region_load(current_region, solution)
         if region_load > 0.8:
             return "Source region overloaded - distribution optimization"
+        
+        # Check for CPU balance improvement
+        current_cpu_utilizations = [util['cpu'] for util in solution.host_utilization.values()]
+        if current_cpu_utilizations and np.var(current_cpu_utilizations) > 100:
+            return "CPU balance optimization - reducing CPU variance"
         
         return "Multi-objective optimization - resource balance"
     
@@ -994,7 +1496,7 @@ class EnhancedVMOptimizer:
             json.dump(data, f, indent=2)
     
     def _would_improve_balance(self, vm: Dict, target_host: HostSpecs, solution: PlacementSolution) -> bool:
-        """Check if migration would improve overall system balance"""
+        """Check if migration would improve overall system balance with CPU balance validation"""
         # Get current host utilization
         current_util = solution.host_utilization.get(target_host.host_id, {})
         
@@ -1003,13 +1505,87 @@ class EnhancedVMOptimizer:
         new_memory = current_util.get('memory', 0) + vm['memory_usage']
         new_network = current_util.get('network', 0) + vm['network_usage']
         
-        # Check if new utilization would be within limits and improve balance
+        # Check if new utilization would be within limits
         cpu_ok = new_cpu <= target_host.max_cpu
         memory_ok = new_memory <= target_host.max_memory
         network_ok = new_network <= target_host.max_network
         
-        # Only allow migration if it doesn't create hotspots
-        return cpu_ok and memory_ok and network_ok and new_cpu < 90 and new_memory < 90
+        # Basic capacity checks
+        if not (cpu_ok and memory_ok and network_ok):
+            return False
+        
+        # CPU Balance Validation - Check if migration improves CPU distribution
+        current_cpu_utilizations = [util['cpu'] for util in solution.host_utilization.values()]
+        if current_cpu_utilizations:
+            current_cpu_variance = np.var(current_cpu_utilizations)
+            
+            # Calculate new CPU variance after migration
+            new_cpu_utilizations = current_cpu_utilizations.copy()
+            # Find the target host index and update its CPU usage
+            host_ids = list(solution.host_utilization.keys())
+            if target_host.host_id in host_ids:
+                host_index = host_ids.index(target_host.host_id)
+                new_cpu_utilizations[host_index] = new_cpu
+            else:
+                new_cpu_utilizations.append(new_cpu)
+            
+            new_cpu_variance = np.var(new_cpu_utilizations)
+            
+            # Only allow migration if it improves or maintains CPU balance
+            cpu_balance_improved = new_cpu_variance <= current_cpu_variance * 1.1  # Allow 10% tolerance
+        else:
+            cpu_balance_improved = True
+        
+        # Hotspot prevention
+        no_hotspots = new_cpu < 90 and new_memory < 90
+        
+        return cpu_balance_improved and no_hotspots
+    
+    def _calculate_host_balance_score(self, vm: Dict, host: HostSpecs, solution: PlacementSolution) -> float:
+        """Calculate how much placing VM on host would improve system balance"""
+        current_util = solution.host_utilization.get(host.host_id, {})
+        
+        # Calculate new utilization after placing VM
+        new_cpu = current_util.get('cpu', 0) + vm['cpu_usage']
+        new_memory = current_util.get('memory', 0) + vm['memory_usage']
+        
+        # Calculate current system variance
+        current_cpu_utils = [util['cpu'] for util in solution.host_utilization.values()]
+        current_mem_utils = [util['memory'] for util in solution.host_utilization.values()]
+        
+        current_cpu_var = np.var(current_cpu_utils) if current_cpu_utils else 0
+        current_mem_var = np.var(current_mem_utils) if current_mem_utils else 0
+        
+        # Calculate new system variance if VM is placed on this host
+        new_cpu_utils = current_cpu_utils.copy()
+        new_mem_utils = current_mem_utils.copy()
+        
+        if host.host_id in solution.host_utilization:
+            # Update existing host utilization
+            host_index = list(solution.host_utilization.keys()).index(host.host_id)
+            new_cpu_utils[host_index] = new_cpu
+            new_mem_utils[host_index] = new_memory
+        else:
+            # Add new host
+            new_cpu_utils.append(new_cpu)
+            new_mem_utils.append(new_memory)
+        
+        new_cpu_var = np.var(new_cpu_utils) if new_cpu_utils else 0
+        new_mem_var = np.var(new_mem_utils) if new_mem_utils else 0
+        
+        # Calculate balance improvement (negative variance is better)
+        cpu_improvement = current_cpu_var - new_cpu_var
+        mem_improvement = current_mem_var - new_mem_var
+        
+        # Weight CPU balance more heavily (as per the system's focus)
+        balance_score = cpu_improvement * 0.7 + mem_improvement * 0.3
+        
+        # Bonus for avoiding hotspots
+        hotspot_penalty = 0
+        if new_cpu > 90 or new_memory > 90:
+            hotspot_penalty = -10  # Heavy penalty for creating hotspots
+        
+        return balance_score + hotspot_penalty
 
 
 # Example usage and testing

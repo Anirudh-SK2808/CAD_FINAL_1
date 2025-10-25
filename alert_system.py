@@ -263,6 +263,9 @@ class AlertSystem:
                 print(f"🚨 CPU ALERT TRIGGERED for {vm.get('vm_id')}: {cpu_usage:.1f}% > {self.thresholds.get('cpu_critical', 85)}%")
                 self._create_cpu_alert(vm)
             
+            # Check CPU balance across system
+            self._check_cpu_balance_alerts(vm_metrics)
+            
             # Check memory usage
             if vm.get('memory_usage', 0) > self.thresholds.get('memory_critical', 90):
                 print(f"🚨 MEMORY ALERT TRIGGERED for {vm.get('vm_id')}: {vm.get('memory_usage', 0):.1f}% > {self.thresholds.get('memory_critical', 90)}%")
@@ -418,6 +421,48 @@ class AlertSystem:
         self._send_notifications(alert, [AlertChannel.CONSOLE])
         self.save_alerts_to_file()  # Save immediately
         print(f"⚠️ Network Alert: {alert.message}")
+    
+    def _check_cpu_balance_alerts(self, vm_metrics: List[Dict]):
+        """Check for CPU balance issues across the system"""
+        import numpy as np
+        
+        # Calculate CPU variance across all VMs
+        cpu_usages = [vm.get('cpu_usage', 0) for vm in vm_metrics]
+        if len(cpu_usages) > 1:
+            cpu_variance = np.var(cpu_usages)
+            cpu_std = np.std(cpu_usages)
+            
+            # Alert if CPU variance is too high (poor balance)
+            if cpu_variance > 500:  # High variance threshold
+                print(f"🚨 CPU BALANCE ALERT: High CPU variance detected ({cpu_variance:.1f})")
+                self._create_cpu_balance_alert(cpu_variance, cpu_std, vm_metrics)
+            
+            # Alert if CPU standard deviation is too high
+            if cpu_std > 25:  # High standard deviation threshold
+                print(f"🚨 CPU BALANCE ALERT: High CPU standard deviation ({cpu_std:.1f})")
+                self._create_cpu_balance_alert(cpu_variance, cpu_std, vm_metrics)
+    
+    def _create_cpu_balance_alert(self, variance: float, std_dev: float, vm_metrics: List[Dict]):
+        """Create CPU balance alert"""
+        alert_id = f"cpu-balance-{int(time.time())}"
+        alert = Alert(
+            alert_id=alert_id,
+            alert_type="cpu_balance_critical",
+            vm_id="system",
+            severity=AlertSeverity.WARNING,
+            message=f"Poor CPU balance detected: variance={variance:.1f}, std_dev={std_dev:.1f}",
+            metadata={
+                'cpu_variance': variance,
+                'cpu_std_dev': std_dev,
+                'vm_count': len(vm_metrics),
+                'cpu_usages': [vm.get('cpu_usage', 0) for vm in vm_metrics]
+            }
+        )
+        self.alerts.append(alert)
+        self._update_stats(alert)
+        self._send_notifications(alert, [AlertChannel.CONSOLE])
+        self.save_alerts_to_file()  # Save immediately
+        print(f"⚖️ CPU Balance Alert: {alert.message}")
     
     def _create_alert(self, rule: AlertRule, vm_data: Dict):
         """Create a new alert"""

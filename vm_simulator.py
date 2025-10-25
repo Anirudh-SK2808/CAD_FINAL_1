@@ -96,6 +96,20 @@ class VirtualMachine:
             'new_cpu': self.cpu_usage,
             'new_memory': self.memory_usage
         }
+    
+    def to_dict(self):
+        """Convert VM to dictionary format for optimization"""
+        return {
+            'vm_id': self.vm_id,
+            'region': self.region,
+            'cpu_usage': self.cpu_usage,
+            'memory_usage': self.memory_usage,
+            'network_usage': self.network_usage,
+            'io_load': self.io_load,
+            'status': self.status,
+            'cluster_assignment': self.cluster_assignment,
+            'migration_suggested': self.migration_suggested
+        }
 
 
 class VMPool:
