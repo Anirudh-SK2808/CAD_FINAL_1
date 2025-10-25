@@ -213,8 +213,12 @@ class VMPool:
                     'vm_count': 0,
                     'total_cpu': 0,
                     'total_memory': 0,
+                    'total_network': 0,
+                    'total_io': 0,
                     'avg_cpu': 0,
                     'avg_memory': 0,
+                    'avg_network': 0,
+                    'avg_io': 0,
                     'overloaded_vms': 0
                 }
             
@@ -222,6 +226,8 @@ class VMPool:
             stats['vm_count'] += 1
             stats['total_cpu'] += vm.cpu_usage
             stats['total_memory'] += vm.memory_usage
+            stats['total_network'] += vm.network_usage
+            stats['total_io'] += vm.io_load
             
             if vm.is_overloaded():
                 stats['overloaded_vms'] += 1
@@ -231,6 +237,8 @@ class VMPool:
             if stats['vm_count'] > 0:
                 stats['avg_cpu'] = stats['total_cpu'] / stats['vm_count']
                 stats['avg_memory'] = stats['total_memory'] / stats['vm_count']
+                stats['avg_network'] = stats['total_network'] / stats['vm_count']
+                stats['avg_io'] = stats['total_io'] / stats['vm_count']
         
         return region_stats
     

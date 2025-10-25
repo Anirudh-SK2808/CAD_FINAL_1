@@ -124,24 +124,28 @@ class AlertSystem:
     Comprehensive alerting system with multiple channels and escalation
     """
     
-    def __init__(self):
+    def __init__(self, config: Dict = None):
         self.alerts: List[Alert] = []
         self.alert_rules: List[AlertRule] = []
         self.alert_counter = 0
         self.running = False
         self.monitoring_thread = None
         
-        # Initialize alert thresholds
-        self.thresholds = {
-            'cpu_critical': 85,
-            'memory_critical': 90,
-            'cpu_emergency': 95,
-            'memory_emergency': 98,
-            'io_critical': 90,
-            'network_critical': 95,
-            'underutilization_cpu': 10,
-            'underutilization_memory': 20
-        }
+        # Initialize alert thresholds from config or defaults
+        if config and 'alert_thresholds' in config:
+            self.thresholds = config['alert_thresholds']
+        else:
+            # Default thresholds
+            self.thresholds = {
+                'cpu_critical': 85,
+                'memory_critical': 90,
+                'cpu_emergency': 95,
+                'memory_emergency': 98,
+                'io_critical': 90,
+                'network_critical': 95,
+                'underutilization_cpu': 10,
+                'underutilization_memory': 20
+            }
         
         # Email configuration
         self.email_config = {
@@ -248,30 +252,41 @@ class AlertSystem:
     
     def check_vm_metrics(self, vm_metrics: List[Dict]):
         """Check VM metrics against alert rules"""
+        print(f"🔍 Checking {len(vm_metrics)} VMs for alerts...")
         for vm in vm_metrics:
+            cpu_usage = vm.get('cpu_usage', 0)
+            memory_usage = vm.get('memory_usage', 0)
+            print(f"   VM {vm.get('vm_id', 'unknown')}: CPU {cpu_usage:.1f}%, Memory {memory_usage:.1f}%")
+            
             # Check CPU usage
-            if vm.get('cpu_usage', 0) > self.thresholds.get('cpu_critical', 85):
+            if cpu_usage > self.thresholds.get('cpu_critical', 85):
+                print(f"🚨 CPU ALERT TRIGGERED for {vm.get('vm_id')}: {cpu_usage:.1f}% > {self.thresholds.get('cpu_critical', 85)}%")
                 self._create_cpu_alert(vm)
             
             # Check memory usage
             if vm.get('memory_usage', 0) > self.thresholds.get('memory_critical', 90):
+                print(f"🚨 MEMORY ALERT TRIGGERED for {vm.get('vm_id')}: {vm.get('memory_usage', 0):.1f}% > {self.thresholds.get('memory_critical', 90)}%")
                 self._create_memory_alert(vm)
             
-            # Check for overloaded VMs
-            if vm.get('cpu_usage', 0) > 95 or vm.get('memory_usage', 0) > 98:
+            # Check for emergency overloaded VMs (using slider thresholds)
+            if vm.get('cpu_usage', 0) > self.thresholds.get('cpu_emergency', 95) or vm.get('memory_usage', 0) > self.thresholds.get('memory_emergency', 98):
+                print(f"🚨 EMERGENCY ALERT TRIGGERED for {vm.get('vm_id')}: CPU {vm.get('cpu_usage', 0):.1f}% > {self.thresholds.get('cpu_emergency', 95)}% OR Memory {vm.get('memory_usage', 0):.1f}% > {self.thresholds.get('memory_emergency', 98)}%")
                 self._create_emergency_alert(vm)
             
-            # Check for underutilized VMs
-            if vm.get('cpu_usage', 0) < 10 and vm.get('memory_usage', 0) < 20:
-                self._create_underutilization_alert(vm)
-            
-            # Check IO load
-            if vm.get('io_load', 0) > 90:
+            # Check IO load (using slider threshold)
+            if vm.get('io_load', 0) > self.thresholds.get('io_critical', 90):
+                print(f"🚨 IO ALERT TRIGGERED for {vm.get('vm_id')}: {vm.get('io_load', 0):.1f}% > {self.thresholds.get('io_critical', 90)}%")
                 self._create_io_alert(vm)
             
-            # Check network usage
-            if vm.get('network_usage', 0) > 95:
+            # Check Network usage (using slider threshold)
+            if vm.get('network_usage', 0) > self.thresholds.get('network_critical', 95):
+                print(f"🚨 NETWORK ALERT TRIGGERED for {vm.get('vm_id')}: {vm.get('network_usage', 0):.1f}% > {self.thresholds.get('network_critical', 95)}%")
                 self._create_network_alert(vm)
+            
+            # Check for underutilized VMs (using slider thresholds)
+            if vm.get('cpu_usage', 0) < self.thresholds.get('underutilization_cpu', 10) and vm.get('memory_usage', 0) < self.thresholds.get('underutilization_memory', 20):
+                print(f"⚠️ UNDERUTILIZATION ALERT TRIGGERED for {vm.get('vm_id')}: CPU {vm.get('cpu_usage', 0):.1f}% < {self.thresholds.get('underutilization_cpu', 10)}% AND Memory {vm.get('memory_usage', 0):.1f}% < {self.thresholds.get('underutilization_memory', 20)}%")
+                self._create_underutilization_alert(vm)
             
             # Check existing rules
             for rule in self.alert_rules:
@@ -295,7 +310,9 @@ class AlertSystem:
             }
         )
         self.alerts.append(alert)
+        self._update_stats(alert)
         self._send_notifications(alert, [AlertChannel.CONSOLE])
+        self.save_alerts_to_file()  # Save immediately
         print(f"🚨 CPU Alert: {alert.message}")
     
     def _create_memory_alert(self, vm: Dict):
@@ -314,7 +331,9 @@ class AlertSystem:
             }
         )
         self.alerts.append(alert)
+        self._update_stats(alert)
         self._send_notifications(alert, [AlertChannel.CONSOLE])
+        self.save_alerts_to_file()  # Save immediately
         print(f"🚨 Memory Alert: {alert.message}")
     
     def _create_emergency_alert(self, vm: Dict):
@@ -334,7 +353,9 @@ class AlertSystem:
             }
         )
         self.alerts.append(alert)
+        self._update_stats(alert)
         self._send_notifications(alert, [AlertChannel.CONSOLE, AlertChannel.EMAIL])
+        self.save_alerts_to_file()  # Save immediately
         print(f"🚨 EMERGENCY Alert: {alert.message}")
     
     def _create_underutilization_alert(self, vm: Dict):
@@ -353,7 +374,9 @@ class AlertSystem:
             }
         )
         self.alerts.append(alert)
+        self._update_stats(alert)
         self._send_notifications(alert, [AlertChannel.CONSOLE])
+        self.save_alerts_to_file()  # Save immediately
         print(f"⚠️ Underutilization Alert: {alert.message}")
     
     def _create_io_alert(self, vm: Dict):
@@ -371,7 +394,9 @@ class AlertSystem:
             }
         )
         self.alerts.append(alert)
+        self._update_stats(alert)
         self._send_notifications(alert, [AlertChannel.CONSOLE])
+        self.save_alerts_to_file()  # Save immediately
         print(f"⚠️ IO Alert: {alert.message}")
     
     def _create_network_alert(self, vm: Dict):
@@ -389,7 +414,9 @@ class AlertSystem:
             }
         )
         self.alerts.append(alert)
+        self._update_stats(alert)
         self._send_notifications(alert, [AlertChannel.CONSOLE])
+        self.save_alerts_to_file()  # Save immediately
         print(f"⚠️ Network Alert: {alert.message}")
     
     def _create_alert(self, rule: AlertRule, vm_data: Dict):
@@ -416,6 +443,7 @@ class AlertSystem:
         
         # Send notifications
         self._send_notifications(alert, rule.channels)
+        self.save_alerts_to_file()  # Save immediately
         
         print(f"🚨 Alert created: {alert.alert_id} - {alert.message}")
     

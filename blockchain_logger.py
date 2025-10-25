@@ -351,6 +351,12 @@ class Blockchain:
                     self.chain.append(block)
                 
                 self.difficulty = data.get('difficulty', 4)
+                
+                # Verify loaded chain integrity
+                if not self.verify_chain():
+                    print("⚠️ Warning: Loaded blockchain has integrity issues. Recreating...")
+                    self.chain = []
+                    self.create_genesis_block()
     
     def print_chain_summary(self):
         """Print blockchain summary"""

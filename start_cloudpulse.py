@@ -25,16 +25,19 @@ def main():
     print("   • Alert thresholds")
     print()
     print("🤖 Automatic Features:")
-    print("   • AI optimization and clustering")
-    print("   • Live VM migrations")
+    print("   • K-Means clustering for VM pre-grouping")
+    print("   • NSGA-II multi-objective optimization")
+    print("   • Enhanced migration suggestions with merged insights")
+    print("   • Live VM migrations with performance predictions")
     print("   • Blockchain logging of all actions")
     print("   • Real-time alert generation")
     print("   • Performance monitoring")
     print()
-    print("🌐 Starting Unified Dashboard...")
+    print("🌐 Starting Streamlit Dashboard...")
     print("   URL: http://localhost:8501")
     print("   Configure everything in the sidebar")
     print("   System runs automatically with your settings")
+    print("   Dashboard will open automatically in your browser")
     print()
     print("="*60)
     
@@ -42,8 +45,8 @@ def main():
     os.environ['OMP_NUM_THREADS'] = '1'
     
     try:
-        # Start the unified system
-        subprocess.run([sys.executable, "main.py"])
+        # Start the Streamlit dashboard
+        subprocess.run([sys.executable, "-m", "streamlit", "run", "dashboard.py", "--server.port", "8501", "--server.address", "localhost"])
         
     except KeyboardInterrupt:
         print("\n🛑 CloudPulse stopped by user")

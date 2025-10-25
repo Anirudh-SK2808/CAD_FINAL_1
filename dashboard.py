@@ -25,6 +25,13 @@ try:
     # Cache manager removed - not needed
     from load_balancer import LoadBalancer, LoadBalancingAlgorithm
     from alert_system import AlertSystem, AlertSeverity
+    # Import enhanced optimizer for K-Means + NSGA-II integration
+    from multi_objective_optimizer import (
+        EnhancedVMOptimizer, 
+        HostSpecs, 
+        PlacementSolution,
+        OptimizationObjective
+    )
 except ImportError as e:
     st.error(f"Import error: {e}")
     st.stop()
@@ -48,6 +55,26 @@ class CloudPulseDashboard:
             initial_sidebar_state="expanded"
         )
     
+    def load_config(self):
+        """Load configuration from file"""
+        try:
+            with open('config.json', 'r') as f:
+                return json.load(f)
+        except FileNotFoundError:
+            # Return default config if file not found
+            return {
+                "alert_thresholds": {
+                    "cpu_critical": 85,
+                    "memory_critical": 90,
+                    "cpu_emergency": 95,
+                    "memory_emergency": 98,
+                    "io_critical": 90,
+                    "network_critical": 95,
+                    "underutilization_cpu": 10,
+                    "underutilization_memory": 20
+                }
+            }
+    
     def initialize_session_state(self):
         """Initialize session state variables"""
         # Initialize components but DON'T start simulation
@@ -57,6 +84,25 @@ class CloudPulseDashboard:
         
         if 'ai_optimizer' not in st.session_state:
             st.session_state.ai_optimizer = AIOptimizer()
+        
+        if 'enhanced_optimizer' not in st.session_state:
+            st.session_state.enhanced_optimizer = EnhancedVMOptimizer()
+        
+        if 'hosts' not in st.session_state:
+            # Initialize host specifications for NSGA-II
+            regions = ['us-east-1', 'us-west-2', 'eu-west-1', 'ap-southeast-1']
+            st.session_state.hosts = []
+            for i, region in enumerate(regions):
+                host = HostSpecs(
+                    host_id=f"host-{i+1:03d}",
+                    region=region,
+                    max_cpu=100.0,
+                    max_memory=100.0,
+                    max_network=100.0,
+                    max_io=100.0,
+                    energy_consumption=1.0
+                )
+                st.session_state.hosts.append(host)
         
         if 'blockchain' not in st.session_state:
             st.session_state.blockchain = Blockchain()
@@ -68,7 +114,11 @@ class CloudPulseDashboard:
             # Load balancer will be started when simulation starts
         
         if 'alert_system' not in st.session_state:
-            st.session_state.alert_system = AlertSystem()
+            # Load config for alert thresholds
+            config = self.load_config()
+            st.session_state.alert_system = AlertSystem(config)
+            # Load existing alerts from file if available
+            st.session_state.alert_system.load_alerts_from_file()
             # DO NOT start monitoring initially
         
         # Simulation control state
@@ -104,7 +154,11 @@ class CloudPulseDashboard:
                 'simulation_duration': 120,
                 'algorithm': 'round_robin',
                 'cpu_critical': 85,
-                'memory_critical': 90
+                'memory_critical': 90,
+                'cpu_emergency': 95,
+                'memory_emergency': 98,
+                'io_critical': 90,
+                'network_critical': 95
             }
         
         # Simulation timer state
@@ -176,6 +230,27 @@ class CloudPulseDashboard:
         cpu_critical = st.sidebar.slider("CPU Critical (%)", 70, 95, st.session_state.current_config['cpu_critical'], help="CPU usage threshold for critical alerts")
         memory_critical = st.sidebar.slider("Memory Critical (%)", 80, 98, st.session_state.current_config['memory_critical'], help="Memory usage threshold for critical alerts")
         
+        # Additional alert thresholds
+        cpu_emergency = st.sidebar.slider("CPU Emergency (%)", 90, 99, st.session_state.current_config.get('cpu_emergency', 95), help="CPU usage threshold for emergency alerts")
+        memory_emergency = st.sidebar.slider("Memory Emergency (%)", 95, 99, st.session_state.current_config.get('memory_emergency', 98), help="Memory usage threshold for emergency alerts")
+        io_critical = st.sidebar.slider("IO Critical (%)", 70, 95, st.session_state.current_config.get('io_critical', 90), help="IO load threshold for critical alerts")
+        network_critical = st.sidebar.slider("Network Critical (%)", 75, 95, st.session_state.current_config.get('network_critical', 95), help="Network usage threshold for critical alerts")
+        
+        # Underutilization thresholds
+        underutilization_cpu = st.sidebar.slider("Underutilization CPU (%)", 5, 30, st.session_state.current_config.get('underutilization_cpu', 10), help="CPU usage threshold for underutilization alerts")
+        underutilization_memory = st.sidebar.slider("Underutilization Memory (%)", 10, 50, st.session_state.current_config.get('underutilization_memory', 20), help="Memory usage threshold for underutilization alerts")
+        
+        # Current Alert Thresholds Display
+        st.sidebar.subheader("🚨 Current Alert Thresholds")
+        st.sidebar.write(f"**CPU Critical:** {cpu_critical}%")
+        st.sidebar.write(f"**Memory Critical:** {memory_critical}%")
+        st.sidebar.write(f"**CPU Emergency:** {cpu_emergency}%")
+        st.sidebar.write(f"**Memory Emergency:** {memory_emergency}%")
+        st.sidebar.write(f"**IO Critical:** {io_critical}%")
+        st.sidebar.write(f"**Network Critical:** {network_critical}%")
+        st.sidebar.write(f"**Underutilization CPU:** {underutilization_cpu}%")
+        st.sidebar.write(f"**Underutilization Memory:** {underutilization_memory}%")
+        
         # System Status
         st.sidebar.subheader("📊 System Status")
         if st.session_state.simulation_running:
@@ -209,7 +284,13 @@ class CloudPulseDashboard:
             'simulation_duration': simulation_duration,
             'algorithm': algorithm,
             'cpu_critical': cpu_critical,
-            'memory_critical': memory_critical
+            'memory_critical': memory_critical,
+            'cpu_emergency': cpu_emergency,
+            'memory_emergency': memory_emergency,
+            'io_critical': io_critical,
+            'network_critical': network_critical,
+            'underutilization_cpu': underutilization_cpu,
+            'underutilization_memory': underutilization_memory
         }
         
         # Check if configuration has changed
@@ -448,6 +529,8 @@ class CloudPulseDashboard:
                     'VM Count': stats['vm_count'],
                     'Avg CPU': round(stats['avg_cpu'], 1),
                     'Avg Memory': round(stats['avg_memory'], 1),
+                    'Avg Network': round(stats['avg_network'], 1),
+                    'Avg IO': round(stats['avg_io'], 1),
                     'Overloaded VMs': stats['overloaded_vms']
                 }
                 for region, stats in region_load.items()
@@ -455,11 +538,22 @@ class CloudPulseDashboard:
             
             st.dataframe(region_df, use_container_width=True)
             
-            # Region load chart
-            fig_region = px.bar(region_df, x='Region', y=['Avg CPU', 'Avg Memory'],
-                              title="Average Resource Usage by Region",
-                              barmode='group')
-            st.plotly_chart(fig_region, use_container_width=True)
+            # Region load charts
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                # CPU and Memory chart
+                fig_cpu_mem = px.bar(region_df, x='Region', y=['Avg CPU', 'Avg Memory'],
+                                    title="CPU & Memory Usage by Region",
+                                    barmode='group')
+                st.plotly_chart(fig_cpu_mem, use_container_width=True)
+            
+            with col2:
+                # Network and IO chart
+                fig_network_io = px.bar(region_df, x='Region', y=['Avg Network', 'Avg IO'],
+                                      title="Network & IO Usage by Region",
+                                      barmode='group')
+                st.plotly_chart(fig_network_io, use_container_width=True)
         
         # Migration Log Section
         st.subheader("📋 Migration Activity Log")
@@ -544,13 +638,37 @@ class CloudPulseDashboard:
             st.warning("No VM metrics available for AI analysis")
             return
         
-        # Perform AI optimization
-        ai_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+        # Perform enhanced AI optimization (K-Means + NSGA-II)
+        print("📊 Step 1: K-Means clustering for VM pre-grouping...")
+        kmeans_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+        
+        print("🧬 Step 2: NSGA-II multi-objective optimization...")
+        pareto_solutions = st.session_state.enhanced_optimizer.optimize_vm_placement(vm_metrics, st.session_state.hosts)
+        
+        # Use enhanced results if available, otherwise fall back to K-Means only
+        if pareto_solutions:
+            ai_results = {
+                'cluster_labels': kmeans_results.get('cluster_labels', []),
+                'cluster_analysis': kmeans_results.get('cluster_analysis', {}),
+                'silhouette_score': kmeans_results.get('silhouette_score', 0),
+                'migration_suggestions': st.session_state.enhanced_optimizer.migration_suggestions,
+                'enhanced_optimization': True,
+                'pareto_solutions_count': len(pareto_solutions),
+                'best_solution': st.session_state.enhanced_optimizer._select_best_solution(pareto_solutions)
+            }
+        else:
+            ai_results = kmeans_results
+            ai_results['enhanced_optimization'] = False
         
         col1, col2 = st.columns([2, 1])
         
         with col1:
-            st.subheader("AI Clustering Results")
+            if ai_results.get('enhanced_optimization', False):
+                st.subheader("🧬 Enhanced AI Optimization (K-Means + NSGA-II)")
+                st.success(f"✅ Enhanced optimization active - {ai_results.get('pareto_solutions_count', 0)} Pareto-optimal solutions found")
+            else:
+                st.subheader("📊 AI Clustering Results (K-Means Only)")
+                st.warning("⚠️ Enhanced optimization not available - using K-Means only")
             
             if 'cluster_analysis' in ai_results:
                 # Create cluster visualization
@@ -747,10 +865,17 @@ class CloudPulseDashboard:
         
         # Process some requests if simulation is running
         if st.session_state.simulation_running:
-            # Process 3-5 requests to generate activity
-            for _ in range(3):
+            # Process more requests to generate response time data
+            for _ in range(5):
                 request = st.session_state.load_balancer.create_request()
                 st.session_state.load_balancer.process_requests(1)
+            
+            # Debug: Show request processing info
+            if st.checkbox("🔍 Debug Load Balancer", key="debug_lb"):
+                st.write("**Debug Info:**")
+                st.write(f"Total requests processed: {st.session_state.load_balancer.stats['total_requests']}")
+                st.write(f"Completed requests: {st.session_state.load_balancer.stats['completed_requests']}")
+                st.write(f"Average response time: {st.session_state.load_balancer.stats['average_response_time']}s")
         
         # Get load balancer stats
         lb_stats = st.session_state.load_balancer.get_balancer_stats()
@@ -779,6 +904,17 @@ class CloudPulseDashboard:
         st.subheader("VM Performance")
         vm_performance = st.session_state.load_balancer.get_vm_performance()
         
+        # Debug: Show VM performance data
+        if st.checkbox("🔍 Debug VM Performance", key="debug_vm_perf"):
+            st.write("**VM Performance Data:**")
+            if vm_performance:
+                perf_df = pd.DataFrame(vm_performance)
+                st.write(perf_df)
+                st.write(f"**Columns:** {list(perf_df.columns)}")
+                st.write(f"**Response time data:** {perf_df['average_response_time'].tolist()}")
+            else:
+                st.write("No VM performance data available")
+        
         if vm_performance:
             perf_df = pd.DataFrame(vm_performance)
             
@@ -791,9 +927,30 @@ class CloudPulseDashboard:
                 st.plotly_chart(fig_requests, use_container_width=True)
             
             with col2:
-                fig_response = px.bar(perf_df, x='vm_id', y='average_response_time',
-                                     title="Average Response Time per VM", color='region')
-                st.plotly_chart(fig_response, use_container_width=True)
+                # Check if we have response time data
+                if 'average_response_time' in perf_df.columns and not perf_df['average_response_time'].isna().all():
+                    # Check if all response times are zero (no requests processed yet)
+                    if perf_df['average_response_time'].sum() > 0:
+                        fig_response = px.bar(perf_df, x='vm_id', y='average_response_time',
+                                             title="Average Response Time per VM", color='region')
+                        st.plotly_chart(fig_response, use_container_width=True)
+                    else:
+                        # Show a message that requests need to be processed
+                        st.info("📊 Response time data will appear after requests are processed")
+                        # Show a placeholder chart with sample data
+                        sample_data = pd.DataFrame({
+                            'vm_id': perf_df['vm_id'],
+                            'average_response_time': ([0.1, 0.2, 0.15, 0.3, 0.25] * (len(perf_df) // 5 + 1))[:len(perf_df)]
+                        })
+                        fig_placeholder = px.bar(sample_data, x='vm_id', y='average_response_time',
+                                               title="Average Response Time per VM (Sample Data)", 
+                                               color_discrete_sequence=['lightblue'])
+                        st.plotly_chart(fig_placeholder, use_container_width=True)
+                else:
+                    st.warning("⚠️ No response time data available")
+                    # Show raw data for debugging
+                    st.write("**Debug - VM Performance Data:**")
+                    st.write(perf_df[['vm_id', 'average_response_time']].head())
             
             # VM Health Status
             st.subheader("VM Health Status")
@@ -830,8 +987,93 @@ class CloudPulseDashboard:
         """Render alerts dashboard"""
         st.header("🚨 Alert System")
         
+        # Refresh alert data from file to get latest alerts
+        st.session_state.alert_system.load_alerts_from_file()
+        
+        # Manual refresh button
+        col_refresh, col_info = st.columns([1, 3])
+        with col_refresh:
+            if st.button("🔄 Refresh Alerts", key="refresh_alerts_btn"):
+                st.session_state.alert_system.load_alerts_from_file()
+                st.rerun()
+        
+        with col_info:
+            st.info("💡 Alerts are automatically refreshed. Click 'Refresh Alerts' to manually reload.")
+        
         # Get alert stats
         alert_stats = st.session_state.alert_system.get_alert_stats()
+        
+        # Debug: Show alert system status
+        if st.checkbox("🔍 Debug Alert System", key="debug_alert_system"):
+            st.write("**Alert System Debug Info:**")
+            st.write(f"Total alerts in system: {len(st.session_state.alert_system.alerts)}")
+            st.write(f"Alert system running: {st.session_state.alert_system.running}")
+            st.write(f"Alert thresholds: {st.session_state.alert_system.thresholds}")
+            
+            # Show recent VM metrics
+            vm_metrics = st.session_state.vm_pool.get_all_metrics()
+            st.write("**Recent VM Metrics:**")
+            for vm in vm_metrics[:3]:  # Show first 3 VMs
+                st.write(f"VM {vm['vm_id']}: CPU {vm['cpu_usage']:.1f}%, Memory {vm['memory_usage']:.1f}%, IO {vm['io_load']:.1f}%, Network {vm['network_usage']:.1f}%")
+            
+            # Test alert button
+            if st.button("🧪 Test Alert Generation", key="test_alert_btn"):
+                st.session_state.alert_system.check_vm_metrics(vm_metrics)
+                st.success("Alert check completed! Check console for details.")
+                st.rerun()
+            
+            # Create sample alert if none exist
+            if st.button("📝 Create Sample Alert", key="create_sample_alert_btn"):
+                import time
+                from alert_system import Alert, AlertSeverity
+                sample_alert = Alert(
+                    alert_id=f"sample-{int(time.time())}",
+                    alert_type="cpu_critical",
+                    vm_id="vm-sample-001",
+                    severity=AlertSeverity.CRITICAL,
+                    message="Sample CPU alert for testing",
+                    metadata={'cpu_usage': 95.0, 'threshold': 85.0}
+                )
+                st.session_state.alert_system.alerts.append(sample_alert)
+                st.session_state.alert_system._update_stats(sample_alert)
+                st.session_state.alert_system.save_alerts_to_file()
+                st.success("Sample alert created!")
+                st.rerun()
+            
+            # Generate alerts from current VM metrics with lower thresholds
+            if st.button("🚨 Generate Real Alerts", key="generate_real_alerts_btn"):
+                # Temporarily lower thresholds for testing
+                original_cpu_threshold = st.session_state.alert_system.thresholds['cpu_critical']
+                original_memory_threshold = st.session_state.alert_system.thresholds['memory_critical']
+                
+                st.session_state.alert_system.thresholds['cpu_critical'] = 30  # Lower threshold
+                st.session_state.alert_system.thresholds['memory_critical'] = 50  # Lower threshold
+                
+                # Check current VM metrics
+                vm_metrics = st.session_state.vm_pool.get_all_metrics()
+                st.session_state.alert_system.check_vm_metrics(vm_metrics)
+                
+                # Restore original thresholds
+                st.session_state.alert_system.thresholds['cpu_critical'] = original_cpu_threshold
+                st.session_state.alert_system.thresholds['memory_critical'] = original_memory_threshold
+                
+                st.success(f"Generated alerts from {len(vm_metrics)} VMs with lowered thresholds!")
+                st.rerun()
+            
+            # Clear all alerts
+            if st.button("🗑️ Clear All Alerts", key="clear_all_alerts_btn"):
+                st.session_state.alert_system.alerts = []
+                st.session_state.alert_system.stats = {
+                    'total_alerts': 0,
+                    'acknowledged_alerts': 0,
+                    'resolved_alerts': 0,
+                    'escalated_alerts': 0,
+                    'alerts_by_severity': {},
+                    'alerts_by_type': {}
+                }
+                st.session_state.alert_system.save_alerts_to_file()
+                st.success("All alerts cleared!")
+                st.rerun()
         
         col1, col2, col3, col4 = st.columns(4)
         
@@ -850,11 +1092,29 @@ class CloudPulseDashboard:
         # Active alerts
         active_alerts = st.session_state.alert_system.get_active_alerts()
         
+        # Debug: Show what we're getting
+        if st.checkbox("🔍 Debug Active Alerts", key="debug_active_alerts"):
+            st.write(f"**Active Alerts Debug:**")
+            st.write(f"Total alerts in system: {len(st.session_state.alert_system.alerts)}")
+            st.write(f"Active alerts returned: {len(active_alerts)}")
+            if st.session_state.alert_system.alerts:
+                st.write("**All Alerts:**")
+                for i, alert in enumerate(st.session_state.alert_system.alerts):
+                    st.write(f"Alert {i+1}: ID={alert.alert_id}, Resolved={alert.resolved}, Severity={alert.severity.value}")
+        
+        # Show alerts (active or all if no active)
         if active_alerts:
             st.subheader("Active Alerts")
-            
+            alerts_to_show = active_alerts
+        elif st.session_state.alert_system.alerts:
+            st.subheader("All Alerts (No Active Alerts Found)")
+            alerts_to_show = st.session_state.alert_system.alerts
+        else:
+            alerts_to_show = []
+        
+        if alerts_to_show:
             alerts_data = []
-            for alert in active_alerts[-10:]:  # Show last 10
+            for alert in alerts_to_show[-10:]:  # Show last 10
                 age = datetime.now() - alert.created_at
                 age_str = f"{age.seconds//60}m" if age.seconds < 3600 else f"{age.seconds//3600}h"
                 
@@ -864,6 +1124,7 @@ class CloudPulseDashboard:
                     'Severity': alert.severity.value,
                     'Message': alert.message,
                     'Age': age_str,
+                    'Status': 'Resolved' if alert.resolved else 'Active',
                     'Escalation': alert.escalation_level
                 })
             
@@ -874,14 +1135,16 @@ class CloudPulseDashboard:
             col1, col2 = st.columns(2)
             with col1:
                 if st.button("Acknowledge All", key="acknowledge_all_btn"):
-                    for alert in active_alerts:
-                        st.session_state.alert_system.acknowledge_alert(alert.alert_id)
+                    for alert in alerts_to_show:
+                        if not alert.resolved:
+                            st.session_state.alert_system.acknowledge_alert(alert.alert_id)
                     st.rerun()
             
             with col2:
                 if st.button("Resolve All", key="resolve_all_btn"):
-                    for alert in active_alerts:
-                        st.session_state.alert_system.resolve_alert(alert.alert_id)
+                    for alert in alerts_to_show:
+                        if not alert.resolved:
+                            st.session_state.alert_system.resolve_alert(alert.alert_id)
                     st.rerun()
         else:
             st.success("✅ No active alerts")
@@ -960,7 +1223,22 @@ class CloudPulseDashboard:
             
             # Run AI optimization
             vm_metrics = st.session_state.vm_pool.get_all_metrics()
-            ai_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+            # Perform enhanced AI optimization (K-Means + NSGA-II)
+            kmeans_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+            pareto_solutions = st.session_state.enhanced_optimizer.optimize_vm_placement(vm_metrics, st.session_state.hosts)
+            
+            if pareto_solutions:
+                ai_results = {
+                    'cluster_labels': kmeans_results.get('cluster_labels', []),
+                    'cluster_analysis': kmeans_results.get('cluster_analysis', {}),
+                    'silhouette_score': kmeans_results.get('silhouette_score', 0),
+                    'migration_suggestions': st.session_state.enhanced_optimizer.migration_suggestions,
+                    'enhanced_optimization': True,
+                    'pareto_solutions_count': len(pareto_solutions)
+                }
+            else:
+                ai_results = kmeans_results
+                ai_results['enhanced_optimization'] = False
             
             # Check for alerts
             st.session_state.alert_system.check_vm_metrics(vm_metrics)
@@ -988,7 +1266,22 @@ class CloudPulseDashboard:
             vm_metrics = st.session_state.vm_pool.get_all_metrics()
             
             # Run AI optimization
-            ai_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+            # Perform enhanced AI optimization (K-Means + NSGA-II)
+            kmeans_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+            pareto_solutions = st.session_state.enhanced_optimizer.optimize_vm_placement(vm_metrics, st.session_state.hosts)
+            
+            if pareto_solutions:
+                ai_results = {
+                    'cluster_labels': kmeans_results.get('cluster_labels', []),
+                    'cluster_analysis': kmeans_results.get('cluster_analysis', {}),
+                    'silhouette_score': kmeans_results.get('silhouette_score', 0),
+                    'migration_suggestions': st.session_state.enhanced_optimizer.migration_suggestions,
+                    'enhanced_optimization': True,
+                    'pareto_solutions_count': len(pareto_solutions)
+                }
+            else:
+                ai_results = kmeans_results
+                ai_results['enhanced_optimization'] = False
             
             # Check alerts
             st.session_state.alert_system.check_vm_metrics(vm_metrics)
@@ -1058,7 +1351,22 @@ class CloudPulseDashboard:
                 
                 if time_since_optimization >= optimization_interval:
                     # Run AI optimization based on slider setting
-                    ai_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+                    # Perform enhanced AI optimization (K-Means + NSGA-II)
+                    kmeans_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+                    pareto_solutions = st.session_state.enhanced_optimizer.optimize_vm_placement(vm_metrics, st.session_state.hosts)
+                    
+                    if pareto_solutions:
+                        ai_results = {
+                            'cluster_labels': kmeans_results.get('cluster_labels', []),
+                            'cluster_analysis': kmeans_results.get('cluster_analysis', {}),
+                            'silhouette_score': kmeans_results.get('silhouette_score', 0),
+                            'migration_suggestions': st.session_state.enhanced_optimizer.migration_suggestions,
+                            'enhanced_optimization': True,
+                            'pareto_solutions_count': len(pareto_solutions)
+                        }
+                    else:
+                        ai_results = kmeans_results
+                        ai_results['enhanced_optimization'] = False
                     st.session_state.last_ai_results = ai_results
                     st.session_state.last_optimization = now
                     
@@ -1113,7 +1421,22 @@ class CloudPulseDashboard:
             vm_metrics = st.session_state.vm_pool.get_all_metrics()
             
             # Run AI optimization
-            ai_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+            # Perform enhanced AI optimization (K-Means + NSGA-II)
+            kmeans_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+            pareto_solutions = st.session_state.enhanced_optimizer.optimize_vm_placement(vm_metrics, st.session_state.hosts)
+            
+            if pareto_solutions:
+                ai_results = {
+                    'cluster_labels': kmeans_results.get('cluster_labels', []),
+                    'cluster_analysis': kmeans_results.get('cluster_analysis', {}),
+                    'silhouette_score': kmeans_results.get('silhouette_score', 0),
+                    'migration_suggestions': st.session_state.enhanced_optimizer.migration_suggestions,
+                    'enhanced_optimization': True,
+                    'pareto_solutions_count': len(pareto_solutions)
+                }
+            else:
+                ai_results = kmeans_results
+                ai_results['enhanced_optimization'] = False
             
             # Store AI results in session state for dashboard display
             st.session_state.last_ai_results = ai_results
@@ -1205,9 +1528,18 @@ class CloudPulseDashboard:
             if config['algorithm'] != st.session_state.load_balancer.algorithm.value:
                 st.session_state.load_balancer.switch_algorithm(LoadBalancingAlgorithm(config['algorithm']))
             
-            # Update alert thresholds
+            # Update alert thresholds dynamically
             st.session_state.alert_system.thresholds['cpu_critical'] = config['cpu_critical']
             st.session_state.alert_system.thresholds['memory_critical'] = config['memory_critical']
+            st.session_state.alert_system.thresholds['cpu_emergency'] = config.get('cpu_emergency', 95)
+            st.session_state.alert_system.thresholds['memory_emergency'] = config.get('memory_emergency', 98)
+            st.session_state.alert_system.thresholds['io_critical'] = config.get('io_critical', 90)
+            st.session_state.alert_system.thresholds['network_critical'] = config.get('network_critical', 95)
+            st.session_state.alert_system.thresholds['underutilization_cpu'] = config.get('underutilization_cpu', 10)
+            st.session_state.alert_system.thresholds['underutilization_memory'] = config.get('underutilization_memory', 20)
+            
+            # Show updated thresholds in sidebar
+            st.sidebar.info(f"🔧 Alert thresholds updated: CPU {config['cpu_critical']}%, Memory {config['memory_critical']}%")
             
             # Store intervals for dashboard optimization cycles
             st.session_state.optimization_interval = config['optimization_interval']
@@ -1232,7 +1564,22 @@ class CloudPulseDashboard:
             vm_metrics = st.session_state.vm_pool.get_all_metrics()
             
             # Perform AI optimization
-            ai_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+            # Perform enhanced AI optimization (K-Means + NSGA-II)
+            kmeans_results = st.session_state.ai_optimizer.perform_clustering(vm_metrics)
+            pareto_solutions = st.session_state.enhanced_optimizer.optimize_vm_placement(vm_metrics, st.session_state.hosts)
+            
+            if pareto_solutions:
+                ai_results = {
+                    'cluster_labels': kmeans_results.get('cluster_labels', []),
+                    'cluster_analysis': kmeans_results.get('cluster_analysis', {}),
+                    'silhouette_score': kmeans_results.get('silhouette_score', 0),
+                    'migration_suggestions': st.session_state.enhanced_optimizer.migration_suggestions,
+                    'enhanced_optimization': True,
+                    'pareto_solutions_count': len(pareto_solutions)
+                }
+            else:
+                ai_results = kmeans_results
+                ai_results['enhanced_optimization'] = False
             
             # Log optimization to blockchain
             st.session_state.blockchain.add_optimization_event(
@@ -1631,9 +1978,21 @@ class CloudPulseDashboard:
             regions_involved = set()
             for event in migration_events:
                 vm_data = event['data'].get('metadata', {})
-                regions_involved.add(vm_data.get('from_region', ''))
-                regions_involved.add(vm_data.get('to_region', ''))
-            regions_involved.discard('')
+                from_region = vm_data.get('from_region', '')
+                to_region = vm_data.get('to_region', '')
+                if from_region:
+                    regions_involved.add(from_region)
+                if to_region:
+                    regions_involved.add(to_region)
+            
+            # Debug: Show detected regions
+            if st.checkbox("🔍 Debug Regions", key="debug_regions"):
+                st.write("**Migration Events:**")
+                for i, event in enumerate(migration_events[:3]):  # Show first 3 events
+                    vm_data = event['data'].get('metadata', {})
+                    st.write(f"Event {i+1}: {vm_data.get('from_region', 'N/A')} → {vm_data.get('to_region', 'N/A')}")
+                st.write(f"**Detected Regions:** {list(regions_involved)}")
+            
             st.metric("Regions Optimized", len(regions_involved))
         
         # Summary message

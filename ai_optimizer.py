@@ -37,10 +37,11 @@ class AIOptimizer:
         """Prepare VM metrics data for clustering"""
         data = []
         for vm in vm_metrics:
-            # Use CPU, memory, and IO load as features
+            # Use CPU, memory, network, and IO load as features (matching NSGA-II)
             features = [
                 vm['cpu_usage'],
                 vm['memory_usage'],
+                vm['network_usage'],
                 vm['io_load']
             ]
             data.append(features)
@@ -106,6 +107,7 @@ class AIOptimizer:
             if cluster_vms:
                 cpu_avg = np.mean([vm['cpu_usage'] for vm in cluster_vms])
                 memory_avg = np.mean([vm['memory_usage'] for vm in cluster_vms])
+                network_avg = np.mean([vm['network_usage'] for vm in cluster_vms])
                 io_avg = np.mean([vm['io_load'] for vm in cluster_vms])
                 
                 analysis[f'cluster_{cluster_id}'] = {
@@ -113,6 +115,7 @@ class AIOptimizer:
                     'vm_count': len(cluster_vms),
                     'avg_cpu': round(cpu_avg, 2),
                     'avg_memory': round(memory_avg, 2),
+                    'avg_network': round(network_avg, 2),
                     'avg_io': round(io_avg, 2),
                     'vm_ids': [vm['vm_id'] for vm in cluster_vms]
                 }
@@ -130,19 +133,21 @@ class AIOptimizer:
             if cluster_vms:
                 avg_cpu = np.mean([vm['cpu_usage'] for vm in cluster_vms])
                 avg_memory = np.mean([vm['memory_usage'] for vm in cluster_vms])
+                avg_network = np.mean([vm['network_usage'] for vm in cluster_vms])
                 cluster_stats[cluster_id] = {
                     'avg_cpu': avg_cpu,
                     'avg_memory': avg_memory,
+                    'avg_network': avg_network,
                     'vms': cluster_vms
                 }
         
-        # Find overloaded cluster (highest average CPU + memory)
+        # Find overloaded cluster (highest average CPU + memory + network)
         overloaded_cluster = max(cluster_stats.keys(), 
-                               key=lambda x: cluster_stats[x]['avg_cpu'] + cluster_stats[x]['avg_memory'])
+                               key=lambda x: cluster_stats[x]['avg_cpu'] + cluster_stats[x]['avg_memory'] + cluster_stats[x]['avg_network'])
         
-        # Find underutilized cluster (lowest average CPU + memory)
+        # Find underutilized cluster (lowest average CPU + memory + network)
         underutilized_cluster = min(cluster_stats.keys(),
-                                  key=lambda x: cluster_stats[x]['avg_cpu'] + cluster_stats[x]['avg_memory'])
+                                  key=lambda x: cluster_stats[x]['avg_cpu'] + cluster_stats[x]['avg_memory'] + cluster_stats[x]['avg_network'])
         
         # Ensure we have different clusters
         if overloaded_cluster == underutilized_cluster:
@@ -197,25 +202,9 @@ class AIOptimizer:
         else:
             print(f"❌ AI Debug: Load difference too small ({load_difference:.1f}% < 15%) - no cluster-based migrations")
         
-        # Also suggest migrations for individual overloaded VMs regardless of cluster analysis
-        individual_suggestions = 0
-        for vm in vm_metrics:
-            if vm['cpu_usage'] > 70 or vm['memory_usage'] > 75:  # Lowered from 75/80 to 70/75
-                # Check if not already suggested
-                if not any(s['vm_id'] == vm['vm_id'] for s in suggestions):
-                    suggestion = {
-                        'vm_id': vm['vm_id'],
-                        'current_cluster': 'Individual Analysis',
-                        'suggested_cluster': 'Load Balancing',
-                        'reason': f"Critical resource usage (CPU: {vm['cpu_usage']:.1f}%, Memory: {vm['memory_usage']:.1f}%)",
-                        'priority': 'high',
-                        'timestamp': datetime.now().isoformat()
-                    }
-                    suggestions.append(suggestion)
-                    individual_suggestions += 1
-                    print(f"🤖 AI Debug: Added individual suggestion for VM {vm['vm_id']} (CPU: {vm['cpu_usage']:.1f}%, Memory: {vm['memory_usage']:.1f}%)")
-        
-        print(f"🤖 AI Debug: Total suggestions generated: {len(suggestions)} (cluster-based: {len(suggestions) - individual_suggestions}, individual: {individual_suggestions})")
+        # Note: Individual VM suggestions are now handled by NSGA-II multi-objective optimization
+        # K-Means only provides clustering for the enhanced system
+        print(f"🤖 AI Debug: Total suggestions generated: {len(suggestions)} (cluster-based: {len(suggestions)}, individual: 0 - handled by NSGA-II)")
         
         return suggestions
     

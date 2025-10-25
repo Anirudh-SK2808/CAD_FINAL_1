@@ -1,57 +1,75 @@
 {
   "alerts": [
     {
-      "alert_id": "alert-000001",
-      "alert_type": "high_memory",
-      "vm_id": "vm-005",
+      "alert_id": "test-cpu-001",
+      "alert_type": "cpu_critical",
+      "vm_id": "vm-001",
       "severity": "critical",
-      "message": "High Memory Usage: vm-005",
+      "message": "High CPU usage: 92.5%",
       "metadata": {
-        "cpu_usage": 53.53,
-        "memory_usage": 91.04,
-        "region": "us-east-1",
-        "rule_name": "High Memory Usage"
+        "cpu_usage": 92.5,
+        "threshold": 85.0,
+        "region": "us-east-1"
       },
-      "created_at": "2025-10-24T15:31:46.340165",
+      "created_at": "2025-10-25T11:00:24.221128",
       "acknowledged": false,
       "resolved": false,
       "acknowledged_at": null,
       "resolved_at": null,
       "escalation_level": 0,
-      "notification_count": 2
+      "notification_count": 0
     },
     {
-      "alert_id": "alert-000002",
-      "alert_type": "high_cpu",
-      "vm_id": "vm-015",
+      "alert_id": "test-memory-002",
+      "alert_type": "memory_critical",
+      "vm_id": "vm-002",
       "severity": "critical",
-      "message": "High CPU Usage: vm-015",
+      "message": "High memory usage: 94.2%",
       "metadata": {
-        "cpu_usage": 87.33,
-        "memory_usage": 44.99,
-        "region": "eu-west-1",
-        "rule_name": "High CPU Usage"
+        "memory_usage": 94.2,
+        "threshold": 90.0,
+        "region": "us-west-2"
       },
-      "created_at": "2025-10-24T15:31:46.356226",
+      "created_at": "2025-10-25T11:00:24.221128",
       "acknowledged": false,
       "resolved": false,
       "acknowledged_at": null,
       "resolved_at": null,
       "escalation_level": 0,
-      "notification_count": 2
+      "notification_count": 0
+    },
+    {
+      "alert_id": "test-io-003",
+      "alert_type": "io_critical",
+      "vm_id": "vm-003",
+      "severity": "warning",
+      "message": "High IO load: 88.7%",
+      "metadata": {
+        "io_load": 88.7,
+        "region": "eu-west-1"
+      },
+      "created_at": "2025-10-25T11:00:24.221128",
+      "acknowledged": false,
+      "resolved": false,
+      "acknowledged_at": null,
+      "resolved_at": null,
+      "escalation_level": 0,
+      "notification_count": 0
     }
   ],
   "stats": {
-    "total_alerts": 2,
+    "total_alerts": 3,
     "acknowledged_alerts": 0,
     "resolved_alerts": 0,
     "escalated_alerts": 0,
     "alerts_by_severity": {
-      "critical": 2
+      "critical": 2,
+      "warning": 1
     },
     "alerts_by_type": {
-      "high_memory": 1,
-      "high_cpu": 1
+      "cpu_critical": 1,
+      "memory_critical": 1,
+      "io_critical": 1
     }
   },
   "rules": [
@@ -106,5 +124,5 @@
       "enabled": true
     }
   ],
-  "saved_at": "2025-10-24T15:32:06.387778"
+  "saved_at": "2025-10-25T11:00:24.221128"
 }
